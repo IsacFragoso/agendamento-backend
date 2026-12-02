@@ -156,6 +156,7 @@ describe('AppointmentsService', () => {
       id_cliente: 7,
       id_prestador: 12,
       status: 'PENDENTE',
+      data_hora_fim: new Date('2020-01-01T12:00:00.000Z'),
     };
     mocks.appointments.findOne.mockResolvedValue(booking);
     const service = createService(mocks);
@@ -166,6 +167,23 @@ describe('AppointmentsService', () => {
     booking.status = 'CONFIRMADO';
     await service.updateStatus(1, { status: 'CONCLUIDO' }, 12, 'PRESTADOR');
     expect(booking.status).toBe('CONCLUIDO');
+  });
+
+  it('rejects completing a confirmed appointment before it ends', async () => {
+    const mocks = repositories();
+    mocks.appointments.findOne.mockResolvedValue({
+      id_agendamento: 1,
+      id_cliente: 7,
+      id_prestador: 12,
+      status: 'CONFIRMADO',
+      data_hora_fim: new Date(Date.now() + 60 * 60 * 1000),
+    });
+    const service = createService(mocks);
+
+    await expect(
+      service.updateStatus(1, { status: 'CONCLUIDO' }, 12, 'PRESTADOR'),
+    ).rejects.toThrow('O agendamento só pode ser concluído após o término do atendimento');
+    expect(mocks.appointments.save).not.toHaveBeenCalled();
   });
 
   it('rejects a client reviewing another client appointment', async () => {

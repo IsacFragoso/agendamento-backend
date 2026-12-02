@@ -203,6 +203,11 @@ export class AppointmentsService {
     if (dto.status === 'CANCELADO' && !['PENDENTE', 'CONFIRMADO'].includes(appointment.status)) {
       throw new ConflictException('Este agendamento não pode mais ser cancelado');
     }
+    if (dto.status === 'CONCLUIDO' && Date.now() < new Date(appointment.data_hora_fim).getTime()) {
+      throw new ConflictException(
+        'O agendamento só pode ser concluído após o término do atendimento',
+      );
+    }
     const allowedTransitions: Record<string, string[]> = {
       PENDENTE: ['CONFIRMADO', 'CANCELADO'],
       CONFIRMADO: ['CONCLUIDO', 'CANCELADO'],

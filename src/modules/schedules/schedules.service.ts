@@ -148,7 +148,17 @@ export class SchedulesService {
       const [endHour, endMinuteOfHour] = interval.hora_fim.split(':').map(Number);
       const intervalStart = startHour * 60 + startMinuteOfHour;
       const intervalEnd = endHour * 60 + endMinuteOfHour;
-      return sameLocalDay && startMinute >= intervalStart && endMinute <= intervalEnd;
+      const startsOnThirtyMinuteGrid =
+        localStart.getUTCMinutes() % 30 === 0 && (startMinute - intervalStart) % 30 === 0;
+      const startSecondsAreZero =
+        localStart.getUTCSeconds() === 0 && localStart.getUTCMilliseconds() === 0;
+      return (
+        sameLocalDay &&
+        startMinute >= intervalStart &&
+        endMinute <= intervalEnd &&
+        startsOnThirtyMinuteGrid &&
+        startSecondsAreZero
+      );
     });
 
     if (!withinSchedule) {

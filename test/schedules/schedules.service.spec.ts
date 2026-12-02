@@ -112,4 +112,20 @@ describe('SchedulesService', () => {
       where: { id_prestador: 7, dia_semana: 1 },
     });
   });
+
+  it('rejects appointment starts that are not on the provider 30-minute grid', async () => {
+    const horarioRepository = {
+      find: jest.fn().mockResolvedValue([{ hora_inicio: '08:00', hora_fim: '11:00' }]),
+    };
+    const service = new SchedulesService({} as any, horarioRepository as any, {} as any, {} as any);
+
+    await expect(
+      service.assertAppointmentInterval(
+        7,
+        new Date('2030-01-07T12:15:00.000Z'),
+        new Date('2030-01-07T13:15:00.000Z'),
+        60,
+      ),
+    ).rejects.toThrow('Prestador não atende nesse horário');
+  });
 });
