@@ -17,6 +17,7 @@ import { getPostgresErrorCode } from '../../common/utils/database-error.util';
 
 // Provider schedules are wall-clock times in São Paulo. Brazil has no DST since 2019, so the offset is fixed.
 const SAO_PAULO_OFFSET = '-03:00';
+const SAO_PAULO_OFFSET_MILLISECONDS = 3 * 60 * 60 * 1000;
 
 @Injectable()
 export class SchedulesService {
@@ -107,6 +108,54 @@ export class SchedulesService {
     return [...slots.values()].sort((a, b) => a.hora.localeCompare(b.hora));
   }
 
+  async assertAppointmentInterval(
+    id_prestador: number,
+    start: Date,
+    end: Date,
+    durationMinutes: number,
+  ) {
+    if (start.getTime() <= Date.now()) {
+      throw new ConflictException('O agendamento deve começar em uma data futura');
+    }
+    if (end.getTime() - start.getTime() !== durationMinutes * 60_000) {
+      throw new ConflictException(
+        'A duração do agendamento deve corresponder à duração do serviço',
+      );
+    }
+
+    const localStart = new Date(start.getTime() - SAO_PAULO_OFFSET_MILLISECONDS);
+    const localEnd = new Date(end.getTime() - SAO_PAULO_OFFSET_MILLISECONDS);
+    const sameLocalDay =
+      localStart.getUTCFullYear() === localEnd.getUTCFullYear() &&
+      localStart.getUTCMonth() === localEnd.getUTCMonth() &&
+      localStart.getUTCDate() === localEnd.getUTCDate();
+    const weekday = localStart.getUTCDay();
+    const schedule = await this.horariosRepository.find({
+      where: { id_prestador, dia_semana: weekday },
+    });
+    const startMinute =
+      localStart.getUTCHours() * 60 +
+      localStart.getUTCMinutes() +
+      localStart.getUTCSeconds() / 60 +
+      localStart.getUTCMilliseconds() / 60_000;
+    const endMinute =
+      localEnd.getUTCHours() * 60 +
+      localEnd.getUTCMinutes() +
+      localEnd.getUTCSeconds() / 60 +
+      localEnd.getUTCMilliseconds() / 60_000;
+    const withinSchedule = schedule.some((interval) => {
+      const [startHour, startMinuteOfHour] = interval.hora_inicio.split(':').map(Number);
+      const [endHour, endMinuteOfHour] = interval.hora_fim.split(':').map(Number);
+      const intervalStart = startHour * 60 + startMinuteOfHour;
+      const intervalEnd = endHour * 60 + endMinuteOfHour;
+      return sameLocalDay && startMinute >= intervalStart && endMinute <= intervalEnd;
+    });
+
+    if (!withinSchedule) {
+      throw new ConflictException('Prestador não atende nesse horário');
+    }
+  }
+
   async update(
     id_prestador: number,
     dto: UpdateHorarioDto,
@@ -136,12 +185,14 @@ export class SchedulesService {
         }
         return saved;
       }
-      return await this.horariosRepository.save(this.horariosRepository.create({
-        dia_semana,
-        hora_inicio: dto.horario_inicio,
-        hora_fim: dto.horario_fim,
-        id_prestador,
-      }));
+      return await this.horariosRepository.save(
+        this.horariosRepository.create({
+          dia_semana,
+          hora_inicio: dto.horario_inicio,
+          hora_fim: dto.horario_fim,
+          id_prestador,
+        }),
+      );
     } catch (error) {
       if (getPostgresErrorCode(error) === '23505') {
         const concurrentForDay = await this.horariosRepository.findOne({

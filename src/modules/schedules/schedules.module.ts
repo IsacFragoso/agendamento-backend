@@ -11,5 +11,6 @@ import { SchedulesService } from './schedules.service';
   imports: [TypeOrmModule.forFeature([PerfilPrestador, Horario, Servico, Agendamento])],
   controllers: [SchedulesController],
   providers: [SchedulesService],
+  exports: [SchedulesService],
 })
 export class SchedulesModule {}

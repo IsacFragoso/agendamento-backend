@@ -14,20 +14,30 @@ describe('AppointmentsService', () => {
     users: { findOne: jest.fn().mockResolvedValue({ id_usuario: 7 }) },
     profiles: { findOne: jest.fn().mockResolvedValue({ id_prestador: 12 }) },
     services: {
-      findOne: jest.fn().mockResolvedValue({ id_servico: 3, id_prestador: 12, ativo: true }),
+      findOne: jest
+        .fn()
+        .mockResolvedValue({ id_servico: 3, id_prestador: 12, ativo: true, duracao_padrao: 60 }),
+    },
+    schedules: {
+      assertAppointmentInterval: jest.fn().mockResolvedValue(undefined),
     },
   });
 
-  it('allows a client to list only their appointments', async () => {
-    const mocks = repositories();
-    mocks.appointments.find = jest.fn().mockResolvedValue([]);
-    const service = new AppointmentsService(
+  const createService = (mocks: ReturnType<typeof repositories>) =>
+    new AppointmentsService(
       mocks.appointments as any,
       mocks.reviews as any,
       mocks.users as any,
       mocks.profiles as any,
       mocks.services as any,
+      mocks.schedules as any,
     );
+
+  it('allows a client to list only their appointments', async () => {
+    const mocks = repositories();
+    mocks.appointments.find = jest.fn().mockResolvedValue([]);
+
+    const service = createService(mocks);
 
     await service.findAllForUser(7, 'CLIENTE');
     expect(mocks.appointments.find).toHaveBeenCalledWith({
@@ -40,13 +50,8 @@ describe('AppointmentsService', () => {
   it('allows a provider to list only appointments assigned to them', async () => {
     const mocks = repositories();
     mocks.appointments.find = jest.fn().mockResolvedValue([]);
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await service.findAllForUser(12, 'PRESTADOR');
     expect(mocks.appointments.find).toHaveBeenCalledWith({
@@ -63,13 +68,8 @@ describe('AppointmentsService', () => {
 
   it('rejects a provider booking their own service', async () => {
     const mocks = repositories();
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(
       service.create(
@@ -92,13 +92,8 @@ describe('AppointmentsService', () => {
       andWhere: jest.fn().mockReturnThis(),
       getOne: jest.fn().mockResolvedValue(null),
     });
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await service.create(
       {
@@ -117,29 +112,67 @@ describe('AppointmentsService', () => {
   it('rejects a provider changing another provider appointment status', async () => {
     const mocks = repositories();
     mocks.appointments.findOne.mockResolvedValue({ id_agendamento: 1, id_prestador: 12 });
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(
       service.updateStatus(1, { status: 'CONFIRMADO' }, 99, 'PRESTADOR'),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
+  it.each([
+    ['PENDENTE', 'CONCLUIDO'],
+    ['CONFIRMADO', 'PENDENTE'],
+    ['CANCELADO', 'CONFIRMADO'],
+    ['CONCLUIDO', 'CANCELADO'],
+  ])('rejects the status transition %s -> %s', async (currentStatus, nextStatus) => {
+    const mocks = repositories();
+    mocks.appointments.findOne.mockResolvedValue({
+      id_agendamento: 1,
+      id_cliente: 7,
+      id_prestador: 12,
+      status: currentStatus,
+    });
+    const service = createService(mocks);
+
+    await expect(
+      service.updateStatus(
+        1,
+        {
+          status: nextStatus,
+          ...(nextStatus === 'CANCELADO' ? { motivo_cancelamento: 'Imprevisto' } : {}),
+        },
+        12,
+        'PRESTADOR',
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(mocks.appointments.save).not.toHaveBeenCalled();
+  });
+
+  it('allows the provider to confirm a pending appointment and complete a confirmed one', async () => {
+    const mocks = repositories();
+    const booking = {
+      id_agendamento: 1,
+      id_cliente: 7,
+      id_prestador: 12,
+      status: 'PENDENTE',
+    };
+    mocks.appointments.findOne.mockResolvedValue(booking);
+    const service = createService(mocks);
+
+    await service.updateStatus(1, { status: 'CONFIRMADO' }, 12, 'PRESTADOR');
+    expect(booking.status).toBe('CONFIRMADO');
+
+    booking.status = 'CONFIRMADO';
+    await service.updateStatus(1, { status: 'CONCLUIDO' }, 12, 'PRESTADOR');
+    expect(booking.status).toBe('CONCLUIDO');
+  });
+
   it('rejects a client reviewing another client appointment', async () => {
     const mocks = repositories();
     mocks.appointments.findOne.mockResolvedValue({ id_agendamento: 1, id_cliente: 8 });
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(
       service.createReview(1, { nota_estrelas: 5 }, 7, 'CLIENTE'),
@@ -153,13 +186,8 @@ describe('AppointmentsService', () => {
       id_cliente: 7,
       status: 'CONFIRMADO',
     });
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(service.createReview(1, { nota_estrelas: 5 }, 7, 'CLIENTE')).rejects.toThrow(
       'Só é possível avaliar agendamentos concluídos',
@@ -175,13 +203,8 @@ describe('AppointmentsService', () => {
       status: 'CONCLUIDO',
     });
     mocks.reviews.save.mockImplementation(async (review) => review);
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(service.createReview(1, { nota_estrelas: 5 }, 7, 'CLIENTE')).resolves.toEqual({
       nota_estrelas: 5,
@@ -199,13 +222,8 @@ describe('AppointmentsService', () => {
       status: 'CONCLUIDO',
     });
     mocks.reviews.save.mockImplementation(async (review) => review);
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(service.createReview(1, { nota_estrelas: 4 }, 12, 'PRESTADOR')).resolves.toEqual({
       nota_estrelas: 4,
@@ -223,13 +241,8 @@ describe('AppointmentsService', () => {
       status: 'PENDENTE',
     };
     mocks.appointments.findOne.mockResolvedValue(booking);
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await service.updateStatus(
       1,
@@ -253,13 +266,7 @@ describe('AppointmentsService', () => {
       status: 'PENDENTE',
     });
 
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+    const service = createService(mocks);
 
     await expect(
       service.updateStatus(1, { status: 'CANCELADO', motivo_cancelamento: '  ' }, 7, 'CLIENTE'),
@@ -276,13 +283,8 @@ describe('AppointmentsService', () => {
       execute: jest.fn().mockResolvedValue({ affected: 2 }),
     };
     mocks.appointments.createQueryBuilder.mockReturnValue(queryBuilder);
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await service.cancelExpiredPendingAppointments();
     expect(queryBuilder.set).toHaveBeenCalledWith({
@@ -305,20 +307,15 @@ describe('AppointmentsService', () => {
       getOne: jest.fn().mockResolvedValue({ id_agendamento: 2 }),
     };
     mocks.appointments.createQueryBuilder.mockReturnValue(queryBuilder);
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(
       service.create(
         {
           id_servico: 3,
-          data_hora_inicio: '2026-09-01T10:00:00Z',
-          data_hora_fim: '2026-09-01T11:00:00Z',
+          data_hora_inicio: '2030-09-01T10:00:00Z',
+          data_hora_fim: '2030-09-01T11:00:00Z',
         } as any,
         7,
         'CLIENTE',
@@ -334,30 +331,31 @@ describe('AppointmentsService', () => {
       getOne: jest.fn().mockResolvedValue(null),
     };
     mocks.appointments.createQueryBuilder.mockReturnValue(queryBuilder);
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await service.create(
       {
         id_servico: 3,
         id_prestador: 99,
-        data_hora_inicio: '2026-09-01T10:00:00Z',
-        data_hora_fim: '2026-09-01T11:00:00Z',
+        data_hora_inicio: '2030-09-01T10:00:00Z',
+        data_hora_fim: '2030-09-01T11:00:00Z',
       } as any,
       7,
       'CLIENTE',
+    );
+    expect(mocks.schedules.assertAppointmentInterval).toHaveBeenCalledWith(
+      12,
+      new Date('2030-09-01T10:00:00Z'),
+      new Date('2030-09-01T11:00:00Z'),
+      60,
     );
     expect(mocks.appointments.create).toHaveBeenCalledWith({
       id_cliente: 7,
       id_prestador: 12,
       id_servico: 3,
-      data_hora_inicio: new Date('2026-09-01T10:00:00Z'),
-      data_hora_fim: new Date('2026-09-01T11:00:00Z'),
+      data_hora_inicio: new Date('2030-09-01T10:00:00Z'),
+      data_hora_fim: new Date('2030-09-01T11:00:00Z'),
     });
   });
 
@@ -369,20 +367,15 @@ describe('AppointmentsService', () => {
       getOne: jest.fn().mockResolvedValue(null),
     });
     mocks.appointments.save.mockRejectedValue({ driverError: { code: '23P01' } });
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(
       service.create(
         {
           id_servico: 3,
-          data_hora_inicio: '2026-09-01T10:00:00Z',
-          data_hora_fim: '2026-09-01T11:00:00Z',
+          data_hora_inicio: '2030-09-01T10:00:00Z',
+          data_hora_fim: '2030-09-01T11:00:00Z',
         } as any,
         7,
         'CLIENTE',
@@ -401,20 +394,15 @@ describe('AppointmentsService', () => {
       andWhere: jest.fn().mockReturnThis(),
       getOne,
     });
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(
       service.create(
         {
           id_servico: 3,
-          data_hora_inicio: '2026-09-01T10:00:00Z',
-          data_hora_fim: '2026-09-01T11:00:00Z',
+          data_hora_inicio: '2030-09-01T10:00:00Z',
+          data_hora_fim: '2030-09-01T11:00:00Z',
         } as any,
         7,
         'CLIENTE',
@@ -433,20 +421,15 @@ describe('AppointmentsService', () => {
     mocks.appointments.save.mockRejectedValue({
       driverError: { code: '23P01', constraint: 'EX_agendamento_cliente_sem_sobreposicao' },
     });
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(
       service.create(
         {
           id_servico: 3,
-          data_hora_inicio: '2026-09-01T10:00:00Z',
-          data_hora_fim: '2026-09-01T11:00:00Z',
+          data_hora_inicio: '2030-09-01T10:00:00Z',
+          data_hora_fim: '2030-09-01T11:00:00Z',
         } as any,
         7,
         'CLIENTE',
@@ -458,13 +441,8 @@ describe('AppointmentsService', () => {
     const mocks = repositories();
     mocks.appointments.findOne.mockResolvedValue({ id_agendamento: 1, id_prestador: 12 });
     mocks.appointments.save.mockRejectedValue({ driverError: { code: '23P01' } });
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(
       service.updateStatus(1, { status: 'CONFIRMADO' }, 12, 'PRESTADOR'),
@@ -480,20 +458,15 @@ describe('AppointmentsService', () => {
     };
     mocks.appointments.createQueryBuilder.mockReturnValue(queryBuilder);
     mocks.appointments.save.mockRejectedValue({ driverError: { code: '23503' } });
-    const service = new AppointmentsService(
-      mocks.appointments as any,
-      mocks.reviews as any,
-      mocks.users as any,
-      mocks.profiles as any,
-      mocks.services as any,
-    );
+
+    const service = createService(mocks);
 
     await expect(
       service.create(
         {
           id_servico: 3,
-          data_hora_inicio: '2026-09-01T10:00:00Z',
-          data_hora_fim: '2026-09-01T11:00:00Z',
+          data_hora_inicio: '2030-09-01T10:00:00Z',
+          data_hora_fim: '2030-09-01T11:00:00Z',
         } as any,
         7,
         'CLIENTE',

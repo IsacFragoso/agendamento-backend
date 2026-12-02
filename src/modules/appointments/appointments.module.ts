@@ -8,11 +8,13 @@ import { Avaliacao } from './entities/avaliacao.entity';
 import { AppointmentsController } from './appointments.controller';
 import { AppointmentsService } from './appointments.service';
 import { ScheduleModule } from '@nestjs/schedule';
+import { SchedulesModule } from '../schedules/schedules.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Agendamento, Avaliacao, Usuario, PerfilPrestador, Servico]),
     ScheduleModule.forRoot(),
+    SchedulesModule,
   ],
   controllers: [AppointmentsController],
   providers: [AppointmentsService],
