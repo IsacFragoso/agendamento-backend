@@ -1,27 +1,97 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { AppointmentsService } from '../../src/modules/appointments/appointments.service';
+import { Agendamento } from '../../src/modules/appointments/entities/agendamento.entity';
+import { Usuario } from '../../src/modules/users/entities/usuario.entity';
+
+type Booking = Pick<
+  Agendamento,
+  'id_cliente' | 'id_prestador' | 'data_hora_inicio' | 'data_hora_fim' | 'status'
+>;
+
+const request = {
+  id_servico: 3,
+  id_cliente: 7,
+  data_hora_inicio: '2030-09-01T10:00:00Z',
+  data_hora_fim: '2030-09-01T11:00:00Z',
+};
+
+const overlappingBooking = {
+  status: 'CONFIRMADO',
+  data_hora_inicio: new Date(request.data_hora_inicio),
+  data_hora_fim: new Date(request.data_hora_fim),
+};
+
+const bookingQuery = (bookings: Booking[]) => {
+  const query = {
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    getOne: jest.fn(),
+  };
+  query.getOne.mockImplementation(async () => {
+    expect(query.where).toHaveBeenCalledWith(
+      '(agendamento.id_cliente = :userId OR agendamento.id_prestador = :userId)',
+      { userId: expect.any(Number) },
+    );
+    expect(query.andWhere.mock.calls).toEqual([
+      ['agendamento.status NOT IN (:...statuses)', { statuses: ['CANCELADO'] }],
+      ['agendamento.data_hora_inicio < :end', { end: expect.any(Date) }],
+      ['agendamento.data_hora_fim > :start', { start: expect.any(Date) }],
+    ]);
+    const [, { userId }] = query.where.mock.calls[0];
+    const [, [, { end }], [, { start }]] = query.andWhere.mock.calls;
+
+    return bookings.find(
+      (booking) =>
+        (booking.id_cliente === userId || booking.id_prestador === userId) &&
+        booking.status !== 'CANCELADO' &&
+        booking.data_hora_inicio < end &&
+        booking.data_hora_fim > start,
+    );
+  });
+  return query;
+};
 
 describe('AppointmentsService', () => {
-  const repositories = () => ({
-    appointments: {
+  const repositories = () => {
+    const appointments = {
       findOne: jest.fn(),
       find: jest.fn(),
       createQueryBuilder: jest.fn(),
       create: jest.fn((value) => value),
       save: jest.fn((value) => Promise.resolve(value)),
-    },
-    reviews: { findOne: jest.fn(), create: jest.fn((value) => value), save: jest.fn() },
-    users: { findOne: jest.fn().mockResolvedValue({ id_usuario: 7 }) },
-    profiles: { findOne: jest.fn().mockResolvedValue({ id_prestador: 12 }) },
-    services: {
-      findOne: jest
-        .fn()
-        .mockResolvedValue({ id_servico: 3, id_prestador: 12, ativo: true, duracao_padrao: 60 }),
-    },
-    schedules: {
-      assertAppointmentInterval: jest.fn().mockResolvedValue(undefined),
-    },
-  });
+    };
+    const users = {
+      findOne: jest.fn().mockResolvedValue({ id_usuario: 7 }),
+      createQueryBuilder: jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        setLock: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([]),
+      }),
+    };
+    const manager = {
+      getRepository: (entity: typeof Usuario | typeof Agendamento) =>
+        entity === Usuario ? users : appointments,
+    };
+
+    return {
+      appointments: Object.assign(appointments, {
+        manager: { transaction: jest.fn(async (_, callback) => callback(manager)) },
+      }),
+      reviews: { findOne: jest.fn(), create: jest.fn((value) => value), save: jest.fn() },
+      users,
+      profiles: { findOne: jest.fn().mockResolvedValue({ id_prestador: 12 }) },
+      services: {
+        findOne: jest
+          .fn()
+          .mockResolvedValue({ id_servico: 3, id_prestador: 12, ativo: true, duracao_padrao: 60 }),
+      },
+      schedules: {
+        assertAppointmentInterval: jest.fn().mockResolvedValue(undefined),
+      },
+    };
+  };
 
   const createService = (mocks: ReturnType<typeof repositories>) =>
     new AppointmentsService(
@@ -180,9 +250,9 @@ describe('AppointmentsService', () => {
     });
     const service = createService(mocks);
 
-    await expect(
-      service.updateStatus(1, { status: 'CONCLUIDO' }, 12, 'PRESTADOR'),
-    ).rejects.toThrow('O agendamento só pode ser concluído após o término do atendimento');
+    await expect(service.updateStatus(1, { status: 'CONCLUIDO' }, 12, 'PRESTADOR')).rejects.toThrow(
+      'O agendamento só pode ser concluído após o término do atendimento',
+    );
     expect(mocks.appointments.save).not.toHaveBeenCalled();
   });
 
@@ -341,6 +411,135 @@ describe('AppointmentsService', () => {
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
+  it.each([
+    {
+      scenario: 'a provider tries to book a service during an appointment they are providing',
+      booking: { id_cliente: 5, id_prestador: 7 },
+      message: 'Você já possui um agendamento nesse horário',
+    },
+    {
+      scenario: 'a provider receives a booking during a service they booked as a client',
+      booking: { id_cliente: 12, id_prestador: 5 },
+      message: 'Prestador não disponível nesse horário',
+    },
+  ])('rejects when $scenario', async ({ booking, message }) => {
+    const mocks = repositories();
+    mocks.appointments.createQueryBuilder.mockImplementation(() =>
+      bookingQuery([{ ...overlappingBooking, ...booking }]),
+    );
+
+    await expect(createService(mocks).create(request, 7, 'PRESTADOR')).rejects.toMatchObject({
+      status: 409,
+      message,
+    });
+    expect(mocks.appointments.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      scenario: 'ends when the new booking begins',
+      fields: {
+        data_hora_inicio: new Date('2030-09-01T09:00:00Z'),
+        data_hora_fim: new Date(request.data_hora_inicio),
+      },
+    },
+    {
+      scenario: 'begins when the new booking ends',
+      fields: {
+        data_hora_inicio: new Date(request.data_hora_fim),
+        data_hora_fim: new Date('2030-09-01T12:00:00Z'),
+      },
+    },
+    { scenario: 'is cancelled', fields: { status: 'CANCELADO' } },
+  ])('allows a booking when a commitment in the other role $scenario', async ({ fields }) => {
+    const mocks = repositories();
+    const booking = { ...overlappingBooking, id_cliente: 12, id_prestador: 7, ...fields };
+    mocks.appointments.createQueryBuilder.mockImplementation(() => bookingQuery([booking]));
+
+    await expect(createService(mocks).create(request, 7, 'PRESTADOR')).resolves.toMatchObject({
+      id_cliente: 7,
+      id_prestador: 12,
+    });
+  });
+
+  it('commits only one of two concurrent bookings sharing a user in opposite roles', async () => {
+    const mocks = repositories();
+    const committed: Booking[] = [];
+    const locks = new Map<number, Promise<void>>();
+    const lockQueries = jest.fn();
+    const appointments = mocks.appointments;
+    appointments.manager.transaction.mockImplementation(async (isolation, callback) => {
+      expect(isolation).toBe('READ COMMITTED');
+      const pending: Booking[] = [];
+      let releaseLocks!: () => void;
+      const transactionDone = new Promise<void>((resolve) => {
+        releaseLocks = resolve;
+      });
+      const userQuery = {
+        select: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        setLock: jest.fn().mockReturnThis(),
+        getMany: jest.fn(),
+      };
+      userQuery.getMany.mockImplementation(async () => {
+        const [, { participantIds }] = userQuery.where.mock.calls[0];
+        expect(userQuery.orderBy).toHaveBeenCalledWith('usuario.id_usuario', 'ASC');
+        expect(userQuery.setLock).toHaveBeenCalledWith('for_no_key_update');
+        lockQueries(participantIds);
+        for (const id of [...participantIds].sort((a, b) => a - b)) {
+          const previous = locks.get(id);
+          locks.set(id, transactionDone);
+          await previous;
+        }
+        return participantIds.map((id_usuario: number) => ({ id_usuario }));
+      });
+
+      try {
+        const result = await callback({
+          getRepository: (entity: typeof Usuario | typeof Agendamento) =>
+            entity === Usuario
+              ? { createQueryBuilder: () => userQuery }
+              : {
+                  ...appointments,
+                  createQueryBuilder: () => bookingQuery(committed),
+                  save: async (booking: Booking) => {
+                    pending.push({ ...booking, status: 'PENDENTE' });
+                    return booking;
+                  },
+                },
+        });
+        committed.push(...pending);
+        return result;
+      } finally {
+        releaseLocks();
+      }
+    });
+    mocks.services.findOne.mockImplementation(async ({ where: { id_servico } }) => ({
+      id_servico,
+      id_prestador: id_servico === 3 ? 12 : 7,
+      ativo: true,
+      duracao_padrao: 60,
+    }));
+
+    const results = await Promise.allSettled([
+      createService(mocks).create(request, 7, 'PRESTADOR'),
+      createService(mocks).create({ ...request, id_servico: 4, id_cliente: 19 }, 19, 'CLIENTE'),
+    ]);
+
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    expect(results).toContainEqual({
+      status: 'rejected',
+      reason: expect.objectContaining({ status: 409 }),
+    });
+    expect(committed).toHaveLength(1);
+    expect(lockQueries).toHaveBeenCalledTimes(2);
+    expect(lockQueries).toHaveBeenCalledWith([7, 12]);
+    expect(lockQueries).toHaveBeenCalledWith([19, 7]);
+    expect(appointments.createQueryBuilder).not.toHaveBeenCalled();
+    expect(appointments.save).not.toHaveBeenCalled();
+  });
+
   it('derives the provider from the selected service', async () => {
     const mocks = repositories();
     const queryBuilder = {
@@ -367,6 +566,7 @@ describe('AppointmentsService', () => {
       new Date('2030-09-01T10:00:00Z'),
       new Date('2030-09-01T11:00:00Z'),
       60,
+      expect.objectContaining({ getRepository: expect.any(Function) }),
     );
     expect(mocks.appointments.create).toHaveBeenCalledWith({
       id_cliente: 7,

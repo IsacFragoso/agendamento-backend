@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { UpdateHorarioDto } from './dto/update-horario.dto';
 import { PerfilPrestador } from '../users/entities/perfil-prestador.entity';
 import { Horario } from './entities/horario.entity';
@@ -18,6 +18,10 @@ import { getPostgresErrorCode } from '../../common/utils/database-error.util';
 // Provider schedules are wall-clock times in São Paulo. Brazil has no DST since 2019, so the offset is fixed.
 const SAO_PAULO_OFFSET = '-03:00';
 const SAO_PAULO_OFFSET_MILLISECONDS = 3 * 60 * 60 * 1000;
+const APPOINTMENT_START_INTERVAL_MINUTES = 30;
+
+const nextAppointmentGridMinute = (minute: number) =>
+  Math.ceil(minute / APPOINTMENT_START_INTERVAL_MINUTES) * APPOINTMENT_START_INTERVAL_MINUTES;
 
 @Injectable()
 export class SchedulesService {
@@ -66,7 +70,9 @@ export class SchedulesService {
     });
     const bookings = await this.agendamentosRepository
       .createQueryBuilder('agendamento')
-      .where('agendamento.id_prestador = :provider', { provider: id_prestador })
+      .where('(agendamento.id_cliente = :userId OR agendamento.id_prestador = :userId)', {
+        userId: id_prestador,
+      })
       .andWhere('agendamento.status != :cancelled', { cancelled: 'CANCELADO' })
       .andWhere('agendamento.data_hora_inicio < :dayEnd', { dayEnd })
       .andWhere('agendamento.data_hora_fim > :dayStart', { dayStart })
@@ -84,8 +90,13 @@ export class SchedulesService {
       const [endHour, endMinute] = interval.hora_fim.split(':').map(Number);
       const intervalStart = startHour * 60 + startMinute;
       const intervalEnd = endHour * 60 + endMinute;
+      const firstSlotMinute = nextAppointmentGridMinute(intervalStart);
 
-      for (let minute = intervalStart; minute + duration <= intervalEnd; minute += 30) {
+      for (
+        let minute = firstSlotMinute;
+        minute + duration <= intervalEnd;
+        minute += APPOINTMENT_START_INTERVAL_MINUTES
+      ) {
         const start = new Date(dayStart.getTime() + minute * 60_000);
         const end = new Date(start.getTime() + duration * 60_000);
         if (start.getTime() <= now) continue;
@@ -113,6 +124,7 @@ export class SchedulesService {
     start: Date,
     end: Date,
     durationMinutes: number,
+    manager?: EntityManager,
   ) {
     if (start.getTime() <= Date.now()) {
       throw new ConflictException('O agendamento deve começar em uma data futura');
@@ -130,7 +142,8 @@ export class SchedulesService {
       localStart.getUTCMonth() === localEnd.getUTCMonth() &&
       localStart.getUTCDate() === localEnd.getUTCDate();
     const weekday = localStart.getUTCDay();
-    const schedule = await this.horariosRepository.find({
+    const horarios = manager?.getRepository(Horario) ?? this.horariosRepository;
+    const schedule = await horarios.find({
       where: { id_prestador, dia_semana: weekday },
     });
     const startMinute =
@@ -148,15 +161,14 @@ export class SchedulesService {
       const [endHour, endMinuteOfHour] = interval.hora_fim.split(':').map(Number);
       const intervalStart = startHour * 60 + startMinuteOfHour;
       const intervalEnd = endHour * 60 + endMinuteOfHour;
-      const startsOnThirtyMinuteGrid =
-        localStart.getUTCMinutes() % 30 === 0 && (startMinute - intervalStart) % 30 === 0;
+      const startsOnFixedGrid = nextAppointmentGridMinute(startMinute) === startMinute;
       const startSecondsAreZero =
         localStart.getUTCSeconds() === 0 && localStart.getUTCMilliseconds() === 0;
       return (
         sameLocalDay &&
         startMinute >= intervalStart &&
         endMinute <= intervalEnd &&
-        startsOnThirtyMinuteGrid &&
+        startsOnFixedGrid &&
         startSecondsAreZero
       );
     });

@@ -59,33 +59,49 @@ export class AppointmentsService {
     // Date objects are serialized the same way as the saved values; raw ISO strings are not.
     const start = new Date(dto.data_hora_inicio);
     const end = new Date(dto.data_hora_fim);
-    await this.schedulesService.assertAppointmentInterval(
-      service.id_prestador,
-      start,
-      end,
-      Number(service.duracao_padrao),
-    );
-    const providerBusy = await this.findOverlapping(
-      'id_prestador',
-      service.id_prestador,
-      start,
-      end,
-    );
-    if (providerBusy) throw new ConflictException('Prestador não disponível nesse horário');
-    const clientBusy = await this.findOverlapping('id_cliente', clientId, start, end);
-    if (clientBusy) {
-      throw new ConflictException('Você já possui um agendamento nesse horário');
-    }
+    const providerId = service.id_prestador;
 
     try {
-      return await this.agendamentosRepository.save(
-        this.agendamentosRepository.create({
-          id_cliente: clientId,
-          id_prestador: service.id_prestador,
-          id_servico: dto.id_servico,
-          data_hora_inicio: start,
-          data_hora_fim: end,
-        }),
+      return await this.agendamentosRepository.manager.transaction(
+        'READ COMMITTED',
+        async (manager) => {
+          // Lock the same user rows in the same order regardless of booking role.
+          await manager
+            .getRepository(Usuario)
+            .createQueryBuilder('usuario')
+            .select('usuario.id_usuario')
+            .where('usuario.id_usuario IN (:...participantIds)', {
+              participantIds: [clientId, providerId],
+            })
+            .orderBy('usuario.id_usuario', 'ASC')
+            .setLock('for_no_key_update')
+            .getMany();
+
+          await this.schedulesService.assertAppointmentInterval(
+            providerId,
+            start,
+            end,
+            Number(service.duracao_padrao),
+            manager,
+          );
+          const appointments = manager.getRepository(Agendamento);
+          if (await this.findOverlapping(appointments, providerId, start, end)) {
+            throw new ConflictException('Prestador não disponível nesse horário');
+          }
+          if (await this.findOverlapping(appointments, clientId, start, end)) {
+            throw new ConflictException('Você já possui um agendamento nesse horário');
+          }
+
+          return appointments.save(
+            appointments.create({
+              id_cliente: clientId,
+              id_prestador: providerId,
+              id_servico: dto.id_servico,
+              data_hora_inicio: start,
+              data_hora_fim: end,
+            }),
+          );
+        },
       );
     } catch (error) {
       this.rethrowAppointmentConflict(error);
@@ -93,23 +109,24 @@ export class AppointmentsService {
     }
   }
 
-  // The column is chosen from a fixed pair, never from input.
   private findOverlapping(
-    column: 'id_prestador' | 'id_cliente',
-    id: number,
+    appointments: Repository<Agendamento>,
+    userId: number,
     start: Date,
     end: Date,
   ) {
-    return this.agendamentosRepository
+    return appointments
       .createQueryBuilder('agendamento')
-      .where(`agendamento.${column} = :id`, { id })
+      .where('(agendamento.id_cliente = :userId OR agendamento.id_prestador = :userId)', {
+        userId,
+      })
       .andWhere('agendamento.status NOT IN (:...statuses)', { statuses: ['CANCELADO'] })
       .andWhere('agendamento.data_hora_inicio < :end', { end })
       .andWhere('agendamento.data_hora_fim > :start', { start })
       .getOne();
   }
 
-  // 23P01: exclusion constraint hit by a concurrent request that passed the checks above.
+  // The same-role exclusion constraints also protect writes outside this transaction.
   private rethrowAppointmentConflict(error: unknown) {
     const code = getPostgresErrorCode(error);
     if (code === '23P01') {

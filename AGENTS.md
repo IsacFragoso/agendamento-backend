@@ -15,7 +15,7 @@ The frontend is a **separate repository**: `https://github.com/IsacFragoso/agend
 
 ## Stack
 
-- Node.js + TypeScript, NestJS 10 with the Express adapter.
+- Node.js + TypeScript, NestJS 11 with the Express adapter.
 - REST/JSON under the `/api` global prefix.
 - PostgreSQL via TypeORM + `pg`. Schema changes go through migrations only.
 - Auth: Passport JWT bearer tokens, `bcryptjs` for password hashing.
@@ -123,7 +123,7 @@ The database is **PostgreSQL hosted on Neon** (there is no local PostgreSQL or D
 These are the bugs that cost the most. Do not weaken them.
 
 - **Time zones:** User and provider lifecycle timestamps use `timestamptz`, but the current appointment migration/entity still uses PostgreSQL `timestamp` without time zone. The API accepts ISO date strings; a single UTC storage/display policy still needs to be decided before expanding booking automation.
-- **No double booking:** the service performs an application-level overlap query and returns `409` when it finds a conflict. There is currently no database exclusion constraint, locking transaction, or equivalent final database guard.
+- **No double booking:** booking creation locks both user rows in ascending ID order in a transaction, then checks each participant for overlapping non-cancelled appointments in either role. Consecutive appointments are allowed. PostgreSQL GiST exclusions still backstop conflicts within the same role, and the service maps exclusion violations (`23P01`) to `409`.
 - **Status transitions:** clients and provider accounts acting as the booking client can cancel their own pending or confirmed appointments. The assigned provider can confirm pending appointments, complete confirmed appointments, and cancel pending or confirmed appointments. Administrators follow the same transition graph; cancelled and completed appointments are terminal.
 - **Availability rules:** weekly provider intervals are stored in `horarios`; service duration comes from `duracao_padrao`. Appointment creation verifies that the start is in the future, the interval matches the service duration, and the full interval falls within the provider's weekly schedule. There is no blocked-period/holiday model, buffer policy, or database-enforced availability rule yet.
 

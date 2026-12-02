@@ -6,7 +6,7 @@ REST API for the appointment-booking system (school project). The frontend is a 
 Browser (React SPA)  ──JSON over HTTP──▶  NestJS API (/api)  ──TypeORM──▶  PostgreSQL
 ```
 
-**Stack:** Node.js, TypeScript, NestJS 10 (Express adapter), TypeORM + `pg`, PostgreSQL, Passport JWT, `bcryptjs`, `class-validator` / `class-transformer`, Jest + Supertest.
+**Stack:** Node.js, TypeScript, NestJS 11 (Express adapter), TypeORM + `pg`, PostgreSQL, Passport JWT, `bcryptjs`, `class-validator` / `class-transformer`, Jest + Supertest.
 
 > Placeholders marked `TODO` need facts from the repo. Describe what the code does today; if the code and this file disagree, the code wins and this file should be fixed.
 
@@ -118,8 +118,10 @@ Throw Nest's built-in exceptions (`BadRequestException`, `ConflictException`, ..
 ## 7. Transactions and booking concurrency
 
 - The service owns the transaction of a use case (`DataSource.transaction(...)` or a `QueryRunner`).
-- The service currently checks for overlapping non-cancelled appointments before inserting, and returns `409` when it finds one. There is no database exclusion constraint, unique constraint, or locking transaction enforcing this invariant yet.
-- A check-then-insert in application code alone is **not** enough for concurrent requests; database-level overlap protection remains a known limitation before unattended self-service booking is enabled.
+- Booking creation locks both `usuario` rows in ascending ID order (`FOR NO KEY UPDATE`) in a `READ COMMITTED` transaction. After locking, the service checks both participants for overlapping non-cancelled appointments in either role and inserts in the same transaction, or returns `409` on conflict.
+- Consecutive appointments are allowed because intervals overlap only when each start is strictly before the other end. The availability endpoint also considers both roles when checking the provider's booked intervals.
+- The `PreventOverlappingAppointments` and `PreventClientOverlappingAppointments` migrations add `EX_agendamento_prestador_sem_sobreposicao` and `EX_agendamento_cliente_sem_sobreposicao`, respectively. These PostgreSQL exclusion constraints use GiST with `btree_gist` to compare `id_prestador` or `id_cliente` for equality and `tsrange(data_hora_inicio, data_hora_fim)` for overlap. Appointments with status `CANCELADO` are excluded.
+- The database constraints reject same-role conflicts independently of the service. Cross-role conflicts are prevented by the booking transaction. The service maps PostgreSQL exclusion violations (`23P01`) to HTTP `409` with a provider- or client-specific message.
 - Clients and providers can cancel appointments in which they participate; a non-empty reason and cancelling account type are stored. Expired pending appointments are automatically cancelled every five minutes.
 - A completed appointment can have one review from each participant, stored separately by evaluator (`CLIENTE`/`PRESTADOR`).
 - Authenticated clients and providers may send a suggestion to a provider profile; only that provider may list its received suggestions.
