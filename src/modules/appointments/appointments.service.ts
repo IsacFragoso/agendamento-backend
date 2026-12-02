@@ -17,6 +17,7 @@ import { Avaliacao } from './entities/avaliacao.entity';
 import { Usuario } from '../users/entities/usuario.entity';
 import { PerfilPrestador } from '../users/entities/perfil-prestador.entity';
 import { Servico } from '../services/entities/servico.entity';
+import { SchedulesService } from '../schedules/schedules.service';
 import { getPostgresErrorCode } from '../../common/utils/database-error.util';
 
 @Injectable()
@@ -34,6 +35,7 @@ export class AppointmentsService {
     private readonly perfisRepository: Repository<PerfilPrestador>,
     @InjectRepository(Servico)
     private readonly servicosRepository: Repository<Servico>,
+    private readonly schedulesService: SchedulesService,
   ) {}
 
   async create(dto: CreateAgendamentoDto, requesterId: number, requesterType: string) {
@@ -57,6 +59,12 @@ export class AppointmentsService {
     // Date objects are serialized the same way as the saved values; raw ISO strings are not.
     const start = new Date(dto.data_hora_inicio);
     const end = new Date(dto.data_hora_fim);
+    await this.schedulesService.assertAppointmentInterval(
+      service.id_prestador,
+      start,
+      end,
+      Number(service.duracao_padrao),
+    );
     const providerBusy = await this.findOverlapping(
       'id_prestador',
       service.id_prestador,
@@ -194,6 +202,15 @@ export class AppointmentsService {
     }
     if (dto.status === 'CANCELADO' && !['PENDENTE', 'CONFIRMADO'].includes(appointment.status)) {
       throw new ConflictException('Este agendamento não pode mais ser cancelado');
+    }
+    const allowedTransitions: Record<string, string[]> = {
+      PENDENTE: ['CONFIRMADO', 'CANCELADO'],
+      CONFIRMADO: ['CONCLUIDO', 'CANCELADO'],
+      CANCELADO: [],
+      CONCLUIDO: [],
+    };
+    if (!allowedTransitions[appointment.status]?.includes(dto.status)) {
+      throw new ConflictException('Esta transição de status não é permitida');
     }
     appointment.status = dto.status;
     appointment.motivo_cancelamento =
