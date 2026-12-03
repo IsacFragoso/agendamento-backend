@@ -28,13 +28,26 @@ describe('UsersService', () => {
         },
       ]),
     };
+    const ratingsQuery = {
+      innerJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      groupBy: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([
+        { id_prestador: 4, media_avaliacoes: '4.5', total_avaliacoes: '2' },
+      ]),
+    };
     const repository = { createQueryBuilder: jest.fn().mockReturnValue(query) };
-    const service = new UsersService(repository as any, {} as any);
+    const reviewsRepository = { createQueryBuilder: jest.fn().mockReturnValue(ratingsQuery) };
+    const service = new UsersService(repository as any, {} as any, reviewsRepository as any);
 
     await expect(service.searchProviders({ nome: 'Ana' })).resolves.toEqual([
       {
         id_prestador: 4,
         nome_completo: 'Ana Prestadora',
+        media_avaliacoes: 4.5,
+        total_avaliacoes: 2,
         distancia_km: null,
         perfil: { bio: 'Profissional', foto_perfil: null, cidade: null, estado: null },
         servicos: [

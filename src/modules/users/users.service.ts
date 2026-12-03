@@ -340,11 +340,45 @@ export class UsersService {
       ])
       .getMany();
 
+    const reviewsRepository = this.avaliacoesRepository;
+    if (!reviewsRepository) {
+      throw new Error('Repositórios de avaliações não estão configurados');
+    }
+
+    const ratingsByProvider = new Map<number, { average: number; total: number }>();
+    if (providers.length) {
+      const ratings = await reviewsRepository
+        .createQueryBuilder('avaliacao')
+        .innerJoin('avaliacao.agendamento', 'agendamento')
+        .select('agendamento.id_prestador', 'id_prestador')
+        .addSelect('AVG(avaliacao.nota_estrelas)', 'media_avaliacoes')
+        .addSelect('COUNT(avaliacao.id_avaliacao)', 'total_avaliacoes')
+        .where('agendamento.id_prestador IN (:...providerIds)', {
+          providerIds: providers.map((provider) => provider.id_usuario),
+        })
+        .groupBy('agendamento.id_prestador')
+        .getRawMany<{
+          id_prestador: number;
+          media_avaliacoes: string;
+          total_avaliacoes: string;
+        }>();
+
+      for (const rating of ratings) {
+        ratingsByProvider.set(Number(rating.id_prestador), {
+          average: Number(rating.media_avaliacoes),
+          total: Number(rating.total_avaliacoes),
+        });
+      }
+    }
+
     return providers.map((provider) => {
       const services = provider.servicos ?? provider.perfil_prestador?.servicos ?? [];
+      const rating = ratingsByProvider.get(provider.id_usuario);
       return {
         id_prestador: provider.id_usuario,
         nome_completo: provider.nome_completo,
+        media_avaliacoes: rating?.average ?? null,
+        total_avaliacoes: rating?.total ?? 0,
         distancia_km:
           hasLatitude && hasLongitude
             ? this.distanceUtil?.calcularDistanciaKm(
